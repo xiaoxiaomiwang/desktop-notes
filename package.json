@@ -1,0 +1,12 @@
+{
+  "name": "desktop-notes",
+  "version": "1.0.0",
+  "description": "桌面钉住记事本：长期/今日双区计划、DDL提醒、节日主题",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "latest"
+  }
+}

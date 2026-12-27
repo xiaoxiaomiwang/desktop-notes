@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://*:* https://*:*" />
+  <title>桌面记事本</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="titlebar">
+      <div id="app-title"><span id="app-emoji">📌</span><span>记事本</span><span id="today-label"></span></div>
+      <div id="tb-btns">
+        <button id="btn-pin" class="tb-btn" title="置顶开关">📍</button>
+        <button id="btn-history" class="tb-btn" title="历史计划查询 / 补写">📅</button>
+        <button id="btn-trash" class="tb-btn" title="回收站">🗑️</button>
+        <button id="btn-settings" class="tb-btn" title="设置">⚙️</button>
+        <button id="btn-min" class="tb-btn" title="最小化">—</button>
+        <button id="btn-close" class="tb-btn tb-close" title="隐藏（驻留托盘）">✕</button>
+      </div>
+    </div>
+    <div id="banner" hidden></div>
+    <div id="scroll">
+      <section id="sec-long">
+        <header class="sec-header">
+          <h2>长期计划 <span id="long-count" class="sec-count"></span></h2>
+          <button class="add-btn" data-type="longterm" title="添加长期计划">＋</button>
+        </header>
+        <ul id="list-long" class="item-list" data-type="longterm"></ul>
+      </section>
+      <section id="sec-today">
+        <header class="sec-header">
+          <h2>今日计划 <span id="today-count" class="sec-count"></span></h2>
+          <button class="add-btn" data-type="today" title="添加今日计划">＋</button>
+        </header>
+        <ul id="list-today" class="item-list" data-type="today"></ul>
+      </section>
+    </div>
+    <div id="stats"></div>
+    <div id="resize-handle" title="拖动调整窗口大小"></div>
+  </div>
+  <div id="modal-mask" hidden><div id="modal"></div></div>
+  <script src="themes.js"></script>
+  <script src="web.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

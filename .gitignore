@@ -1,0 +1,9 @@
+# 依赖体积大（274M），各机器 clone 后自行 npm install
+node_modules/
+
+# 真实笔记数据（同步服务器的存储文件），含个人内容，不上云端
+server-store.json
+
+# macOS / 日志杂项
+.DS_Store
+*.log
