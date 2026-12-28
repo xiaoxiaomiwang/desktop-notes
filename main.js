@@ -8,6 +8,8 @@ const DATA_FILE = () => path.join(app.getPath('userData'), 'notes.json');
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 const MIN_W = 300, MIN_H = 420, MAX_W = 1200, MAX_H = 2000;
+// macOS 的 screen-saver 层会盖住 Chromium 的日期和时间选择器。floating 仍置顶于普通窗口。
+const PINNED_LEVEL = process.platform === 'darwin' ? 'floating' : 'screen-saver';
 
 const DEFAULT_SETTINGS = {
   themeMode: 'auto',
@@ -140,7 +142,7 @@ function createWindow() {
     },
   });
 
-  win.setAlwaysOnTop(!!w.alwaysOnTop, 'screen-saver');
+  win.setAlwaysOnTop(!!w.alwaysOnTop, PINNED_LEVEL);
   win.setMinimumSize(MIN_W, MIN_H);
   win.setMaximumSize(MAX_W, MAX_H);
   win.setOpacity(typeof data.settings.opacity === 'number' ? data.settings.opacity : 1);
@@ -192,7 +194,7 @@ ipcMain.handle('notes:notify', (_e, title, body) => {
 ipcMain.handle('notes:get-pinned', () => (win ? win.isAlwaysOnTop() : false));
 
 ipcMain.handle('notes:set-pinned', (_e, v) => {
-  win.setAlwaysOnTop(!!v, 'screen-saver');
+  win.setAlwaysOnTop(!!v, PINNED_LEVEL);
   return { ok: true, pinned: !!v };
 });
 
