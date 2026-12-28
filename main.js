@@ -3,6 +3,7 @@
 const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, dialog, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { sanitizePlanFields } = require('./renderer/plan-fields');
 
 const DATA_FILE = () => path.join(app.getPath('userData'), 'notes.json');
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -69,9 +70,7 @@ function sanitizeData(raw) {
         deferCount: typeof it.deferCount === 'number' && it.deferCount >= 0 ? Math.min(Math.round(it.deferCount), 9999) : 0,
         retro: !!it.retro,
         recurring: it.recurring === 'daily' ? 'daily' : null, // 每日打卡型习惯
-        log: Array.isArray(it.log)
-          ? Array.from(new Set(it.log.filter((d) => typeof d === 'string' && DATE_RE.test(d)))).sort().slice(-999)
-          : [],
+        ...sanitizePlanFields(it),
         remindedAt: typeof it.remindedAt === 'string' && DATE_RE.test(it.remindedAt) ? it.remindedAt : null,
         remindAt: typeof it.remindAt === 'string' && DATETIME_RE.test(it.remindAt) ? it.remindAt : null, // 每条备忘录的自定义提醒时间
         firedAt: typeof it.firedAt === 'string' && DATETIME_RE.test(it.firedAt) ? it.firedAt : null,

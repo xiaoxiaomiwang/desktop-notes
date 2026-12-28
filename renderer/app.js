@@ -34,6 +34,14 @@ function localDate(d) {
   return `${y}-${m}-${day}`;
 }
 const todayStr = () => localDate(new Date());
+const clockTime = (iso) => new Date(iso).toTimeString().slice(0, 8);
+
+function completionStamp(iso, showDate = false) {
+  const date = localDate(new Date(iso));
+  const full = `${date} ${clockTime(iso)}`;
+  return el('time', { datetime: iso, title: `完成于 ${full}` },
+    showDate || date !== todayStr() ? `${fmtMD(date)} ${clockTime(iso)}` : clockTime(iso));
+}
 
 function daysBetween(a, b) { // b - a，按自然日
   const ta = new Date(a + 'T00:00:00').getTime();
@@ -83,7 +91,7 @@ function visibleItems(type) {
     // 打卡型习惯：完成后仍常驻显示（次日重置勾选）；普通条目：完成当天可见、隔天归档
     .filter((i) => i.type === type && !i.deletedAt && (i.recurring === 'daily' || (!i.done || i.doneDate === t)))
     .sort((a, b) => a.sort - b.sort);
-  // 排序方式：auto（默认）=按结束时间升序（提醒时间优先，无则截止日期；早的在前），无结束时间的排后面按手动序；
+  // 排序方式：auto（默认）=按结束时间升序，无结束时间的排后面按手动序；
   //           manual = 纯手动序（拖动条目后自动切换到此模式，设置里可切回）
   if ((DB.settings.sortMode || 'auto') !== 'manual') {
     list.sort((a, b) => {
@@ -97,11 +105,15 @@ function visibleItems(type) {
   return list;
 }
 
-// 条目的"结束时间"排序键：有提醒按提醒时间，否则按截止日期（补 T99 使同日 DDL 排当天最后且可比）
+// 只选日期的计划在当天最后截止。提醒时间与截止时间取较早者。
+function deadlineOf(it) {
+  return it.dueDate ? it.dueDate + 'T' + (it.dueTime || '23:59:59') : null;
+}
+
 function endKeyOf(it) {
-  if (it.remindAt) return it.remindAt;
-  if (it.dueDate) return it.dueDate + 'T99';
-  return null;
+  const due = deadlineOf(it);
+  const reminder = it.remindAt && it.remindAt + ':00';
+  return reminder && (!due || reminder < due) ? reminder : due;
 }
 
 function nextSort(type) {
@@ -119,6 +131,14 @@ function normalizeSort(type) {
 function ddlInfo(item) {
   if (!item.dueDate) return null;
   const d = daysBetween(todayStr(), item.dueDate);
+  if (item.dueTime) {
+    const late = Date.now() >= new Date(deadlineOf(item)).getTime() + 1000;
+    const when = d === 0 ? '今天' : d === 1 ? '明天' : fmtMD(item.dueDate);
+    return {
+      label: `${when} ${item.dueTime} ${late ? '已逾期' : '截止'}`,
+      cls: late ? 'ddl-overdue' : d === 0 ? 'ddl-today' : d <= 3 ? 'ddl-soon' : 'ddl-far',
+    };
+  }
   if (d < 0) return { label: `已逾期 ${-d} 天`, cls: 'ddl-overdue' };
   if (d === 0) return { label: '今天截止', cls: 'ddl-today' };
   if (d <= 3) return { label: `剩 ${d} 天`, cls: 'ddl-soon' };
@@ -150,10 +170,11 @@ function renderItem(item) {
     dataset: { id: item.id },
   });
 
-  const cb = el('span', { class: 'checkbox' + (item.done ? ' checked' : ''), title: item.done ? '点击取消完成' : '点击标记完成' });
+  const cb = el('button', { type: 'button', role: 'checkbox', 'aria-checked': String(item.done),
+    class: 'checkbox' + (item.done ? ' checked' : ''), title: item.done ? '点击取消完成' : '点击标记完成' });
   cb.addEventListener('click', () => toggleDone(item.id));
 
-  const textDiv = el('div', { class: 'item-text' + (item.done ? ' done' : '') });
+  const textDiv = el('div', { class: 'item-text' + (item.done ? ' done' : ''), title: `记于 ${item.createDate}` });
   // @CfSecAICode 遵循消费金融安全编码 FE-XSS-001: 用户文本经 textContent 渲染，禁止 innerHTML
   textDiv.textContent = item.text;
 
@@ -167,8 +188,14 @@ function renderItem(item) {
     const st = habitStreak(item);
     if (st > 0) meta.append(el('span', { class: 'badge habit-streak', title: '连续坚持天数' }, `🔥 已坚持 ${st} 天`));
   }
-  meta.append(el('span', { class: 'badge date', title: `记录日期 ${item.createDate}` }, `记于 ${item.createDate}`));
-  if (item.remindAt) {
+  if (item.done && item.doneDate) {
+    meta.append(el('button', { type: 'button', class: 'badge finished', title: '调整实际完成时间',
+      onclick: () => openItemModal({ item, focusTime: true }) }, '完成于 ',
+      item.completedAt ? completionStamp(item.completedAt) : item.doneDate));
+  } else if (!item.dueDate && !item.remindAt) {
+    meta.append(el('span', { class: 'badge date' }, `记于 ${item.createDate}`));
+  }
+  if (item.remindAt && !item.done) {
     const past = new Date(item.remindAt) < new Date();
     meta.append(el('span', {
       class: 'badge ' + (past && !item.done ? 'remind-overdue' : 'remind'),
@@ -177,12 +204,16 @@ function renderItem(item) {
   }
   if (item.retro) meta.append(el('span', { class: 'badge retro', title: '补写的历史计划' }, '补记'));
   const ddl = ddlInfo(item);
-  if (ddl) meta.append(el('span', { class: 'badge ' + ddl.cls, title: `DDL ${fmtFull(item.dueDate)}` }, `⏰ ${ddl.label}`));
+  if (ddl && !item.done) meta.append(el('button', {
+    type: 'button', class: 'badge ' + ddl.cls, title: `调整截止时间 · ${deadlineOf(item).replace('T', ' ')}`,
+    onclick: () => openItemModal({ item, focusTime: true }),
+  }, ddl.label));
   if (item.type === 'today' && !item.done && item.deferCount > 0 && item.recurring !== 'daily') {
     meta.append(el('span', { class: 'badge defer', title: '未完成自动顺延' }, `🔁 已顺延 ${item.deferCount} 天`));
   }
 
   const main = el('div', { class: 'item-main' }, textDiv, meta);
+  appendSteps(item, main, meta);
 
   const ops = el('div', { class: 'item-ops' });
   const swapBtn = el('button', { class: 'op-swap', title: item.type === 'today' ? '转为长期计划' : '拉到今天执行' }, item.type === 'today' ? '⬆' : '⬇');
@@ -194,7 +225,9 @@ function renderItem(item) {
   ops.append(swapBtn, editBtn, delBtn);
 
   li.append(cb, main, ops);
-  li.addEventListener('dblclick', () => openItemModal({ item }));
+  li.addEventListener('dblclick', (e) => {
+    if (!e.target.closest('button, .steps')) openItemModal({ item });
+  });
   return li;
 }
 
@@ -255,24 +288,43 @@ function render() {
   renderBannerAndTheme();
   renderLists();
   renderStats();
+  scheduleDeadlineUpdate();
 }
 
 /* ---------------- 操作 ---------------- */
+function recordHabit(it) {
+  if (it.recurring !== 'daily' || !it.done || !it.doneDate) return;
+  if (!it.log.includes(it.doneDate)) it.log.push(it.doneDate);
+  it.log.sort();
+  it.completionLog ||= {};
+  if (it.completedAt) it.completionLog[it.doneDate] = it.completedAt;
+}
+
+function setDone(it, done, now = new Date()) {
+  if (it.done === done) return;
+  const previousDate = it.doneDate;
+  it.done = done;
+  it.doneDate = done ? localDate(now) : null;
+  it.completedAt = done ? now.toISOString() : null;
+  if (done) recordHabit(it);
+  else if (it.recurring === 'daily') {
+    it.log = it.log.filter(d => d !== previousDate);
+    if (it.completionLog) delete it.completionLog[previousDate];
+  }
+}
+
 async function toggleDone(id) {
   const it = findItem(id);
   if (!it) return;
-  it.done = !it.done;
-  it.doneDate = it.done ? todayStr() : null;
-  touch(it);
-  if (it.recurring === 'daily') { // 每日打卡：完成记入日志，次日自动重置重现
-    if (!Array.isArray(it.log)) it.log = [];
-    if (it.done) {
-      if (!it.log.includes(todayStr())) it.log.push(todayStr());
-      it.log.sort();
-    } else {
-      it.log = it.log.filter((d) => d !== todayStr()); // 反悔则撤销今日打卡
-    }
+  const pending = (it.subtasks || []).filter(s => !s.done);
+  if (!it.done && pending.length) {
+    if (!await confirmUI(`还有 ${pending.length} 个子计划未完成，要一起标记为完成吗？`)) return;
+    if (findItem(id) !== it) return;
   }
+  const now = new Date();
+  if (!it.done) for (const step of pending) setStepDone(step, true, now);
+  setDone(it, !it.done, now);
+  touch(it);
   await save();
   render();
 }
@@ -424,7 +476,7 @@ function bindPointerSort(ulSel) {
   ul.addEventListener('pointerdown', (e) => {
     if (ptrCtx) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (e.target.closest('.item-ops') || e.target.closest('.checkbox')) return; // 功能元素不启动拖拽
+    if (e.target.closest('button, .item-ops, .steps')) return; // 操作子计划不拖动父计划
     const li = e.target.closest('.item');
     if (!li) return;
     const it = findItem(li.dataset.id);
@@ -498,29 +550,47 @@ function openItemModal(opts) {
   );
   typeSel.value = src.type;
 
-  const dateInput = el('input', { type: 'date' });
+  const stepEditor = createStepEditor(src);
+  const dateInput = el('input', { type: 'date', id: 'record-date' });
   dateInput.value = src.createDate || todayStr();
-
-  const dueInput = el('input', { type: 'date' });
+  const dueInput = el('input', { type: 'date', id: 'due-date' });
   dueInput.value = src.dueDate || '';
+  const dueTimeInput = el('input', { type: 'time', step: '1', id: 'due-time' });
+  dueTimeInput.value = src.dueTime || '';
+  dueInput.onchange = () => {
+    if (!dueInput.value) dueTimeInput.value = '';
+    dueInput.setCustomValidity('');
+  };
+  dueTimeInput.oninput = () => dueInput.setCustomValidity('');
+  const completed = el('input', { type: 'time', step: '1', id: 'completed-time' });
+  if (src.completedAt) completed.value = clockTime(src.completedAt);
+  const oldTime = completed.value;
+  completed.required = !!oldTime;
 
   const recurCb = el('input', { type: 'checkbox' });
   recurCb.checked = src.recurring === 'daily';
-  const recurLabel = el('label', { class: 'check-row', style: 'cursor:pointer' }, recurCb, el('span', {}, '每日打卡'));
-
-  const remindInput = el('input', { type: 'datetime-local' });
+  const recurLabel = el('label', { class: 'check-row' }, recurCb, '每日打卡');
+  const remindInput = el('input', { type: 'datetime-local', id: 'remind-at' });
   remindInput.value = src.remindAt || '';
-
-  const form = el('form', {},
-    el('div', { class: 'field' }, el('label', {}, '内容'), textArea),
-    el('div', { class: 'field' }, el('label', {}, '分区'), typeSel),
-    el('div', { class: 'field' }, recurLabel),
-    el('div', { class: 'field-row2' },
-      el('div', { class: 'field' }, el('label', {}, '记录日期'), dateInput),
-      el('div', { class: 'field' }, el('label', {}, '截止日期 DDL'), dueInput),
+  const field = (label, input) => el('div', { class: 'field' }, el('label', { for: input.id }, label), input);
+  const error = el('div', { role: 'alert', class: 'edit-error' });
+  typeSel.setAttribute('aria-label', '计划分区');
+  textArea.setAttribute('aria-label', '计划内容');
+  textArea.rows = 2;
+  const form = el('form', { class: 'plan-form' },
+    el('div', { class: 'plan-fields' },
+      el('div', { class: 'field' }, textArea),
+      el('div', { class: 'field plan-options' }, typeSel, recurLabel),
+      stepEditor.box,
+      el('div', { class: 'field-row2' },
+        field('截止日期 DDL', dueInput), field('截止时间（可选）', dueTimeInput)),
+      field('提醒时间', remindInput),
+      el('div', { class: 'field-row2' }, field('记录日期', dateInput),
+        src.done && src.doneDate ? field('实际完成时间', completed) : null),
     ),
-    el('div', { class: 'field' }, el('label', {}, '提醒时间'), remindInput),
+    error,
     el('div', { class: 'btn-row' },
+      el('span', { class: 'plan-hint' }, src.done ? '已完成' : '勾选时记录完成时间'),
       el('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: closeModal }, '取消'),
       el('button', { class: 'btn btn-sm', type: 'submit' }, isNew ? '添加' : '保存'),
     ),
@@ -529,49 +599,62 @@ function openItemModal(opts) {
     e.preventDefault();
     const text = textArea.value.trim();
     if (!text) { textArea.focus(); return; }
+    if (!isNew && findItem(src.id) !== src) {
+      error.textContent = '此计划已在其他设备更新，请复制改动后重新打开。';
+      return;
+    }
+    const subtasks = stepEditor.collect();
+    if (!subtasks) return;
     const createDate = dateInput.value || todayStr();
     const dueDate = dueInput.value || null;
+    if (!dueDate && dueTimeInput.value) {
+      dueInput.setCustomValidity('设置截止时间时，请同时选择截止日期');
+      dueInput.reportValidity();
+      return;
+    }
+    const time = dueTimeInput.value;
+    const dueTime = time.length === 5 ? time + ':00' : time || null;
     const recurring = recurCb.checked ? 'daily' : null;
     const remindAt = remindInput.value || null;
     if (isNew) {
-      const retro = isRetroBase || (createDate < todayStr());
-      DB.items.push({
-        id: uuid(), text, type: typeSel.value, createDate, dueDate,
-        done: false, doneDate: null,
+      const retro = !!isRetroBase || createDate < todayStr();
+      Object.assign(src, {
+        id: uuid(), done: false, doneDate: null, completedAt: null, retro,
         deferCount: retro && typeSel.value === 'today' ? Math.max(0, daysBetween(createDate, todayStr()) - 1) : 0,
-        retro, recurring, log: [], remindedAt: null, deletedAt: null, sort: nextSort(typeSel.value),
-        remindAt, firedAt: null, updatedAt: new Date().toISOString(),
+        log: [], completionLog: {}, deletedAt: null, sort: nextSort(typeSel.value),
       });
-    } else {
-      src.text = text;
-      src.type = typeSel.value;
-      src.createDate = createDate;
-      if (src.dueDate !== dueDate) src.remindedAt = null; // DDL 变了重新提醒
-      src.dueDate = dueDate;
-      if (remindAt !== (src.remindAt || null)) src.firedAt = null; // 提醒时间变了重新触发
-      src.remindAt = remindAt;
-      const wasHabit = src.recurring === 'daily';
-      src.recurring = recurring;
-      if (recurring === 'daily') {
-        if (!Array.isArray(src.log)) src.log = [];
-        // 普通条目转打卡型：把已有完成日期转入打卡日志，历史不丢
-        if (!wasHabit && src.done && src.doneDate && !src.log.includes(src.doneDate)) src.log.push(src.doneDate);
-        src.log.sort();
-      } else {
-        src.log = wasHabit ? src.log : []; // 关闭打卡则清空日志
-      }
+      DB.items.push(src);
     }
+    if (src.dueDate !== dueDate || src.dueTime !== dueTime) src.remindedAt = null;
+    if (src.remindAt !== remindAt) src.firedAt = null;
+    const prev = src.subtasks || [];
+    const added = subtasks.some(s => !prev.some(old => old.id === s.id));
+    const wasAllDone = prev.length > 0 && prev.every(s => s.done);
+    Object.assign(src, { text, type: typeSel.value, createDate, dueDate, dueTime, recurring, remindAt, subtasks });
+    if (added || !subtasks.length) setFolded(src.id, false);
+    if (subtasks.length && !subtasks.every(s => s.done)) setDone(src, false);
+    else if (subtasks.length && !wasAllDone) setDone(src, true);
+
+    if (src.done && src.doneDate && completed.value && completed.value !== oldTime) {
+      src.completedAt = new Date(src.doneDate + 'T' + completed.value).toISOString();
+    }
+    recordHabit(src); // 转为每日打卡或修改完成时间时更新当天记录
     touch(src);
     await save();
     render();
     closeModal();
   });
 
-  openModal(el('div', {},
+  openModal(el('div', { class: 'plan-editor' },
     el('h3', {}, isNew ? (isRetroBase ? `补写计划 · ${fmtFull(src.createDate)}` : '添加计划') : '编辑计划', el('button', { class: 'm-close', onclick: closeModal }, '✕')),
     form,
   ));
-  textArea.focus();
+  if (opts.focusTime) {
+    const field = src.done ? completed : dueTimeInput;
+    field.focus();
+    field.scrollIntoView({ block: 'center' });
+  } else if (opts.focusSteps) stepEditor.input.focus();
+  else textArea.focus();
 }
 
 /* ---------------- 历史面板（日历 + 搜索 + 补写） ---------------- */
@@ -579,6 +662,7 @@ function dayItems(dateStr) {
   return DB.items.filter((i) => !i.deletedAt && (
     i.createDate === dateStr ||
     (i.done && i.doneDate === dateStr) ||
+    (i.subtasks || []).some(s => s.completedAt && localDate(new Date(s.completedAt)) === dateStr) ||
     (i.recurring === 'daily' && Array.isArray(i.log) && i.log.includes(dateStr))
   ));
 }
@@ -587,6 +671,20 @@ function dayItems(dateStr) {
 function doneOnDate(i, ds) {
   if (i.recurring === 'daily') return Array.isArray(i.log) && i.log.includes(ds);
   return !!(i.done && i.doneDate === ds);
+}
+
+function historyDetails(item, date, keyword = '') {
+  const at = date ? item.completionLog?.[date] || (item.doneDate === date && item.completedAt) : item.completedAt;
+  const details = el('div', { class: 'history-detail' });
+  if (at) details.append(el('div', { class: 'history-time' }, '完成于 ', completionStamp(at, !date)));
+  for (const step of item.subtasks || []) {
+    if (date && (!step.completedAt || localDate(new Date(step.completedAt)) !== date)) continue;
+    if (keyword && !step.text.toLowerCase().includes(keyword)) continue;
+    details.append(el('div', { class: 'history-step' },
+      el('span', {}, (step.done ? '✓ ' : '○ ') + step.text),
+      step.completedAt ? completionStamp(step.completedAt, !date) : null));
+  }
+  return details;
 }
 
 function openHistoryModal() {
@@ -639,7 +737,7 @@ function openHistoryModal() {
       );
       if (it.recurring === 'daily') row.append(el('span', { class: 'badge habit' }, done ? '已打卡' : '未打卡'));
       if (it.retro) row.append(el('span', { class: 'badge retro' }, '补记'));
-      dayList.append(row);
+      dayList.append(row, historyDetails(it, sel));
     }
   }
 
@@ -649,7 +747,8 @@ function openHistoryModal() {
     const kw = searchInput.value.trim().toLowerCase();
     searchResults.replaceChildren();
     if (!kw) return;
-    const hits = DB.items.filter((i) => !i.deletedAt && i.text.toLowerCase().includes(kw))
+    const hits = DB.items.filter((i) => !i.deletedAt && (i.text.toLowerCase().includes(kw) ||
+      i.subtasks?.some(s => s.text.toLowerCase().includes(kw))))
       .sort((a, b) => (b.createDate || '').localeCompare(a.createDate || ''))
       .slice(0, 50);
     if (!hits.length) { searchResults.append(el('div', { class: 'empty-tip' }, '没有匹配的计划')); return; }
@@ -658,7 +757,7 @@ function openHistoryModal() {
         el('span', { class: 'mini-cb' + (it.done ? ' checked' : '') }),
         el('span', { class: 'dtext' + (it.done ? ' done' : '') }, it.text),
         el('span', { class: 'dtype' }, `${it.createDate} ${it.type === 'today' ? '今' : '长'}`),
-      ));
+      ), historyDetails(it, null, kw));
     }
   });
 
@@ -840,7 +939,7 @@ function openSettingsModal() {
           remindAt: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw.remindAt) ? raw.remindAt : null,
           firedAt: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw.firedAt) ? raw.firedAt : null,
           recurring: raw.recurring === 'daily' ? 'daily' : null,
-          log: Array.isArray(raw.log) ? raw.log.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).slice(-999) : [],
+          ...sanitizePlanFields(raw),
           deletedAt: /^\d{4}-\d{2}-\d{2}$/.test(raw.deletedAt) ? raw.deletedAt : null,
           purged: !!raw.purged,
           updatedAt: new Date().toISOString(),
@@ -848,6 +947,7 @@ function openSettingsModal() {
         });
         added++;
       }
+      resetRecurringForNewDay();
       await save();
       render();
       btnImport.textContent = `✅ 导入 ${added} 条`;
@@ -892,12 +992,31 @@ function confirmUI(message) {
 }
 
 /* ---------------- 提醒扫描 ---------------- */
-function remindTimeOf(dueDate) {
+function remindTimeOf(item) {
   const p = DB.settings.remindPreset;
-  const due9 = new Date(dueDate + 'T09:00:00').getTime();
-  if (p === 'day0_9am') return new Date(due9);
-  if (p === 'hour2') return new Date(new Date(dueDate + 'T00:00:00').getTime() - 2 * 3600 * 1000);
-  return new Date(due9 - 24 * 3600 * 1000); // 默认 DDL 前一天 09:00
+  const deadline = new Date(deadlineOf(item));
+  if (p === 'hour2') return new Date(deadline.getTime() - 2 * 3600 * 1000);
+  const nine = new Date(item.dueDate + 'T09:00:00');
+  if (p !== 'day0_9am') nine.setDate(nine.getDate() - 1);
+  return nine > deadline ? deadline : nine;
+}
+
+// 每分钟仍会日切和同步，只在下一次刷新前有精确截止或提醒时额外唤醒。
+let deadlineTimer;
+function scheduleDeadlineUpdate() {
+  clearTimeout(deadlineTimer);
+  const now = Date.now();
+  let next = Infinity;
+  for (const it of DB.items) {
+    if (it.deletedAt || it.done || !it.dueDate || !it.dueTime) continue;
+    const lateAt = new Date(deadlineOf(it)).getTime() + 1000;
+    const remindAt = remindTimeOf(it).getTime();
+    if (lateAt > now) next = Math.min(next, lateAt);
+    if (DB.settings.remindEnabled && remindAt > now) next = Math.min(next, remindAt);
+  }
+  if (next - now <= 61000) {
+    deadlineTimer = setTimeout(() => { scanReminders(); render(); }, next - now);
+  }
 }
 
 async function scanReminders() {
@@ -921,15 +1040,15 @@ async function scanReminders() {
     }
     // ② DDL 提醒
     if (!it.dueDate || it.done) continue;
-    const rt = remindTimeOf(it.dueDate);
+    const rt = remindTimeOf(it);
     if (now < rt) continue;                                  // 还没到提醒时间
-    if (now > new Date(it.dueDate + 'T23:59:59')) continue;   // DDL 已过整天，界面标红即可
+    if (now > new Date(deadlineOf(it)).getTime() + 999) continue;
     const rday = localDate(rt);
     if (it.remindedAt === rday) continue;                     // 当轮已提醒过，去重
     it.remindedAt = rday;
     touch(it); // 同上：触发状态需传播
     changed = true;
-    const rel = it.dueDate === todayStr() ? '就是今天' : fmtFull(it.dueDate);
+    const rel = (it.dueDate === todayStr() ? '今天' : fmtFull(it.dueDate)) + (it.dueTime ? ' ' + it.dueTime : '');
     API.notify('⏰ DDL 提醒', `「${it.text}」${rel}截止，抓紧完成！`);
   }
   if (changed) await save();
@@ -944,10 +1063,15 @@ function mergeRemote(remote) {
   for (const r of remote) {
     if (!r || typeof r.id !== 'string') continue;
     const l = map.get(r.id);
-    if (!l) { map.set(r.id, r); changed = true; continue; }
-    if ((r.updatedAt || '') > (l.updatedAt || '')) { map.set(r.id, r); changed = true; }
+    if (!l || (r.updatedAt || '') > (l.updatedAt || '')) {
+      map.set(r.id, { ...r, ...sanitizePlanFields(r, l) });
+      changed = true;
+    }
   }
-  if (changed) DB.items = [...map.values()];
+  if (changed) {
+    DB.items = [...map.values()];
+    resetRecurringForNewDay();
+  }
   return changed;
 }
 
@@ -998,10 +1122,19 @@ function resetRecurringForNewDay() {
   const t = todayStr();
   let changed = false;
   for (const it of DB.items) {
-    if (it.recurring === 'daily' && it.done && it.doneDate && it.doneDate < t) {
+    if (it.recurring !== 'daily') continue;
+    const previousDay = it.done && it.doneDate && it.doneDate < t;
+    if (previousDay) {
       it.done = false;
       it.doneDate = null;
+      it.completedAt = null;
       changed = true;
+    }
+    for (const step of it.subtasks || []) {
+      if (step.done && (previousDay || (step.completedAt && localDate(new Date(step.completedAt)) < t))) {
+        setStepDone(step, false);
+        changed = true;
+      }
     }
   }
   return changed;
@@ -1065,6 +1198,7 @@ function bindWindowControls() {
   if (!Array.isArray(DB.items)) DB.items = [];
   // 同步迁移：老条目补 updatedAt（按创建日期兜底），否则无法参与合并
   for (const it of DB.items) {
+    Object.assign(it, sanitizePlanFields(it));
     if (!it.updatedAt) it.updatedAt = (it.createDate || todayStr()) + 'T00:00:00.000';
   }
   pinned = await API.getPinned();

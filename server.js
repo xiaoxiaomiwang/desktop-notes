@@ -9,6 +9,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { sanitizePlanFields } = require('./renderer/plan-fields');
 
 const PORT = Number(process.env.PORT) || 8787;
 // STORE_FILE 可用环境变量覆盖（e2e 测试用隔离存储，不动真实数据）；不设时默认不变
@@ -53,7 +54,7 @@ function saveStore(s) {
 // @CfSecAICode 遵循消费金融安全编码 SEC-INPUT-001: 收到的条目逐字段白名单净化后才入库
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
-function sanitizeItem(it, fallbackSort) {
+function sanitizeItem(it, fallbackSort, previous) {
   if (!it || typeof it !== 'object' || typeof it.id !== 'string' || it.id.length > 64) return null;
   return {
     id: it.id,
@@ -66,7 +67,7 @@ function sanitizeItem(it, fallbackSort) {
     deferCount: typeof it.deferCount === 'number' && it.deferCount >= 0 ? Math.min(Math.round(it.deferCount), 9999) : 0,
     retro: !!it.retro,
     recurring: it.recurring === 'daily' ? 'daily' : null,
-    log: Array.isArray(it.log) ? Array.from(new Set(it.log.filter((d) => typeof d === 'string' && DATE_RE.test(d)))).sort().slice(-999) : [],
+    ...sanitizePlanFields(it, previous),
     remindedAt: typeof it.remindedAt === 'string' && DATE_RE.test(it.remindedAt) ? it.remindedAt : null,
     remindAt: typeof it.remindAt === 'string' && DATETIME_RE.test(it.remindAt) ? it.remindAt : null,
     firedAt: typeof it.firedAt === 'string' && DATETIME_RE.test(it.firedAt) ? it.firedAt : null,
@@ -80,9 +81,9 @@ function mergeInto(store, incoming) {
   const map = new Map(store.items.map((i) => [i.id, i]));
   let i = 0;
   for (const raw of incoming) {
-    const it = sanitizeItem(raw, i++);
+    const old = map.get(raw?.id);
+    const it = sanitizeItem(raw, i++, old);
     if (!it) continue;
-    const old = map.get(it.id);
     if (!old || it.updatedAt > old.updatedAt) map.set(it.id, it); // 新者胜；本地缺的只增不删（删除须墓碑）
   }
   store.items = [...map.values()];
